@@ -415,9 +415,13 @@ const FAN_TABLE = [
   { id:'allSisters', name:'全姊妹', fan:30, cat:'組合' },
   { id:'flatWu', name:'平糊', fan:5, cat:'組合' },
   { id:'noWordBigFlat', name:'無字花大平糊', fan:20, cat:'組合' },
-  { id:'doublePairHigh1', name:'雙般高', fan:5, cat:'組合' },
+  { id:'doublePairHigh1', name:'雙般高(明)', fan:5, cat:'組合' },
+  { id:'doublePairHigh2', name:'雙般高(暗)', fan:10, cat:'組合' },
   { id:'triplePairHigh', name:'三般高', fan:20, cat:'組合' },
   { id:'quadPairHigh', name:'四般高', fan:100, cat:'組合' },
+  { id:'twoBrothers', name:'二兄弟（雙同刻）', fan:5, cat:'組合' },
+  { id:'smallThreeBrothers', name:'小三兄弟', fan:15, cat:'組合' },
+  { id:'bigThreeBrothers', name:'大三兄弟（三同刻）', fan:30, cat:'大牌' },
   { id:'chainPong', name:'連刻', fan:5, cat:'組合' },
   { id:'smallThreeChain', name:'三小連刻', fan:10, cat:'組合' },
   { id:'bigThreeChain', name:'大三連刻', fan:20, cat:'組合' },
@@ -987,7 +991,6 @@ function analyzeHand() {
   return { counts, suits, winds, dragons, redFlowers: redFlowerCount, blueFlowers: blueFlowerCount };
 }
 
-// 修正 #4-C：深拷貝每個面子物件，避免不同拆牌組合共用記憶體參考導致 isWinMeld 殘留污染
 function searchMeldsStrict(remCounts, targetNeed, currentMelds, allMelds) {
   if (currentMelds.length === targetNeed) {
     const hasRemaining = Object.values(remCounts).some(c => c > 0);
@@ -1541,7 +1544,6 @@ function detectMixedChainPongFromMelds(melds) {
   return results;
 }
 
-// 修正 #4-A：修正暗手牌池扣除順序，避免單吊將眼或食胡順子時重複扣除 remClosed[winTileId]，確保暗順不被誤降為明順
 function getSequenceMeldCounts(melds, pair) {
   const remClosed = {};
   closedSection.forEach(id => remClosed[id] = (remClosed[id] || 0) + 1);
@@ -2321,16 +2323,80 @@ function detectFourBackFromMelds(melds, pair, counts) {
 
 function meldListsIsFlat(melds) { if (melds.length === 0) return false; return melds.every(m => m.type === '順子'); }
 
-function detectPairHighFromMelds(melds) {
+function detectPairHighFromMelds(melds, pair) {
   const sequences = melds.filter(m => m.type === '順子');
-  const seqMap = {};
-  sequences.forEach(m => { const key = `${m.suit}_${m.nums.join(',')}`; seqMap[key] = (seqMap[key] || 0) + 1; });
-  const results = []; const suitNames = { wan:'萬', tong:'筒', so:'索' };
-  for (const key in seqMap) {
-    const count = seqMap[key]; const [suit, numsStr] = key.split('_'); const displaySeq = `${numsStr.replace(/,/g,'')}${suitNames[suit]}`;
-    if (count === 2) results.push({ id: 'doublePairHigh1', name: `雙般高（${displaySeq}）`, fan: 5, cat: '組合', detail: `兩組相同的順子` });
-    else if (count === 3) results.push({ id: 'triplePairHigh', name: `三般高（${displaySeq}）`, fan: 20, cat: '組合', detail: `三組相同的順子` });
-    else if (count >= 4) results.push({ id: 'quadPairHigh', name: `四般高（${displaySeq}）`, fan: 100, cat: '組合', detail: `四組相同的順子` });
+  if (sequences.length < 2) return [];
+
+  const seqCopyCount = getSequenceMeldCounts(melds, pair);
+  const results = [];
+  const suitNames = { wan:'萬', tong:'筒', so:'索' };
+
+  for (const key in seqCopyCount) {
+    const info = seqCopyCount[key];
+    const count = info.totalCopies;
+    const displaySeq = `${info.start}${info.start + 1}${info.start + 2}${suitNames[info.suit]}`;
+
+    if (count === 2) {
+      const isClosed = info.closedCopies === 2;
+      results.push({
+        id: isClosed ? 'doublePairHigh2' : 'doublePairHigh1',
+        name: `雙般高(${isClosed ? '暗' : '明'})（${displaySeq}）`,
+        fan: isClosed ? 10 : 5,
+        cat: '組合',
+        detail: isClosed ? '兩組相同的暗順子' : '兩組相同的順子（含明順／食胡順子）'
+      });
+    } else if (count === 3) {
+      results.push({ id: 'triplePairHigh', name: `三般高（${displaySeq}）`, fan: 20, cat: '組合', detail: '三組相同的順子' });
+    } else if (count >= 4) {
+      results.push({ id: 'quadPairHigh', name: `四般高（${displaySeq}）`, fan: 100, cat: '組合', detail: '四組相同的順子' });
+    }
+  }
+  return results;
+}
+
+function detectBrothersFromMelds(melds, pair) {
+  const triplets = melds.filter(m => m.type === '刻子' && m.suit !== 'honor');
+  const numMap = {};
+  triplets.forEach(m => {
+    const n = m.nums[0];
+    if (!numMap[n]) numMap[n] = new Set();
+    numMap[n].add(m.suit);
+  });
+
+  const results = [];
+  const suitNames = { wan:'萬', tong:'筒', so:'索' };
+
+  for (let n = 1; n <= 9; n++) {
+    const suits = numMap[n] ? [...numMap[n]] : [];
+    if (suits.length === 3) {
+      results.push({
+        id: 'bigThreeBrothers',
+        name: `大三兄弟（${n}萬筒索）`,
+        fan: 30,
+        cat: '大牌',
+        detail: `三種花色數字 ${n} 均為刻子`
+      });
+    } else if (suits.length === 2) {
+      const suitLabels = suits.map(s => `${n}${suitNames[s]}`).join('+');
+      const hasThirdEye = pair && pair.suit !== 'honor' && pair.num === n && !suits.includes(pair.suit);
+      if (hasThirdEye) {
+        results.push({
+          id: 'smallThreeBrothers',
+          name: `小三兄弟（${suitLabels}+${n}${suitNames[pair.suit]}眼）`,
+          fan: 15,
+          cat: '組合',
+          detail: `兩組花色不同但數字 ${n} 相同的刻子，加上第三種花色 ${n} 作將眼`
+        });
+      } else {
+        results.push({
+          id: 'twoBrothers',
+          name: `二兄弟（${suitLabels}）`,
+          fan: 5,
+          cat: '組合',
+          detail: `兩組花色不同但數字 ${n} 相同的刻子`
+        });
+      }
+    }
   }
   return results;
 }
@@ -2418,7 +2484,6 @@ function isPureOld(suits, winds, dragons) {
 function evaluateDecomposition(decomp, hand) {
   const { melds, pair } = decomp;
 
-  // 修正 #4-B：支援由外部指定出銃牌歸屬（將眼 / 刻子 / 順子），若未指定則按預設順序標記
   const winTileId = window.selectedWinTile ? window.selectedWinTile.id : null;
   if (!window.isSelfDraw && winTileId && !decomp._winAssigned) {
     const pongCandidate = melds.find(m => m.type === '刻子' && m.id === winTileId && !m.isKong);
@@ -2642,7 +2707,8 @@ function evaluateDecomposition(decomp, hand) {
   const sistersResult = detectSistersFromMelds(melds, threeMeetKeys);
   if (sistersResult) dynamicDetails.push(sistersResult);
 
-  detectPairHighFromMelds(melds).forEach(r => dynamicDetails.push(r));
+  detectPairHighFromMelds(melds, pair).forEach(r => dynamicDetails.push(r));
+  detectBrothersFromMelds(melds, pair).forEach(r => dynamicDetails.push(r));
   detectDragonsFromMelds(melds, pair).forEach(r => dynamicDetails.push(r));
   sameStepResults.forEach(r => dynamicDetails.push(r));
   stepResults.forEach(r => dynamicDetails.push(r));
@@ -2831,7 +2897,6 @@ function calculateSafe() {
 
     const candidates = [];
 
-    // 修正 #4-D：展開出銃食胡牌在「將眼 / 刻子 / 順子」的所有可能歸屬並取最高番數
     const decompositions = getAllDecompositions(countsForDecomp);
     if (decompositions.length > 0) {
       let bestResult = { total: -1, detail: [] };
